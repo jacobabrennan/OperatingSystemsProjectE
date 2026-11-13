@@ -1,0 +1,363 @@
+
+
+/*== Operating Systems Project C =============================================*/
+
+/*-- Attribution -------------------------------*/
+/*
+    All work by Jacob A Brennan
+    Based on assignments by Dr. Margaret Black
+*/
+
+/*-- Dependencies ------------------------------*/
+#include "./kernel.h"
+#include "./terminal.h"
+
+/*-- Constants ---------------------------------*/
+/* Messages */
+#define MESSAGE_ERROR "Error: Malformed Interrupt\r\n"
+/* Hard Drive magic numbers */
+#define HD_DEVICE_NUMBER 0x80
+#define HD_MODE_READ 2
+#define HD_MODE_WRITE 3
+/* Interrupts */
+#define INTERRUPT_BIOS_IO 0x10
+#define INTERRUPT_BIOS_SECTOR_ACCESS 0x13
+#define INTERRUPT_BIOS_READ_KEY 0x16
+#define INTERRUPT_BIOS_PRINT_CHARACTER 0xE
+#define INTERRUPT_SYSCALL 0x21
+/* OS Misc. Magic Numbers and strings */
+#define SEGMENT_PROGRAM_DESTINATION 0x2000
+#define PROGRAM_NAME_SHELL "shell"
+
+/* "Inline Functions" */
+#define PACK_BYTES(H, L) (((H)<<8)+(L))
+#define PRINT_CHAR(character) interrupt(INTERRUPT_BIOS_IO, PACK_BYTES(INTERRUPT_BIOS_PRINT_CHARACTER,(character)), 0, 0, 0)
+
+/*-- Forward Declarations ----------------------*/
+/* int interrupt (int number, int AX, int BX, int CX, int DX); */
+/* Strings */
+void printString(char *);
+void readString(char *);
+/* Hard Drive */
+void readSector(char *, int);
+void writeSector(char *, int);
+/* File System */
+int fileSystemNameCompare(char *, char*);
+void readFile(char *, char *, int *);
+void deleteFile(char *);
+void writeFile(char *, char *, int);
+/* Program Execution */
+void executeProgram(char *);
+void terminate();
+/* Interrupts */
+void handleInterrupt21(int, int, int, int);
+
+/*-- Program Entry Point -----------------------*/
+int main(void) {
+	makeInterrupt21();
+    interrupt(INTERRUPT_SYSCALL, SYSCALL_EXECUTE, PROGRAM_NAME_SHELL, 0, 0);
+    return 0;
+}
+
+/*-- Strings -----------------------------------*/
+void printString(char *characters) {
+    int letterIndex = 0;
+    char letterValue = characters[letterIndex];
+    while(ASCII_END_OF_STRING != letterValue) {
+        /* Draw character at index */
+        PRINT_CHAR(letterValue);
+        /* Maintain Loop */
+        letterIndex++;
+        letterValue = characters[letterIndex];
+    }
+}
+void readString(char *characters) {
+    /*
+        Characters is an array of at least 80 elements. How many? I don't know.
+        The directions say to add line feed and null terminator as the "last
+        two characters characters in the array". Without knowing the length of
+        the array, this isn't possible. Instead, I'm interpreting this to mean
+        "the last two characters that we add to the array at the current
+        position".
+        Note that this function will result in a buffer overflow if the user
+        enters more than 77 characters.
+    */
+    int index = 0;
+    int characterInput;
+    while(1) {
+        characterInput = interrupt(INTERRUPT_BIOS_READ_KEY, 0, 0, 0, 0);
+        switch(characterInput) {
+            case ASCII_BACKSPACE:
+                if(0 >= index) { continue;}
+                index--;
+                PRINT_CHAR(ASCII_BACKSPACE);
+                PRINT_CHAR(ASCII_SPACE);
+                PRINT_CHAR(ASCII_BACKSPACE);
+                break;
+            case ASCII_ENTER:
+                PRINT_CHAR(ASCII_ENTER);
+                PRINT_CHAR(ASCII_LINE_FEED);
+                characters[index] = ASCII_END_OF_STRING;
+                /* The above line isn't what was specified in the assignment,
+                    but the control characters make dealing with user input much
+                    more complicated in the later assignments.
+                characters[index+0] = ASCII_ENTER;
+                characters[index+1] = ASCII_LINE_FEED;
+                characters[index+2] = ASCII_END_OF_STRING;
+                */
+                return;
+            default:
+                characters[index] = characterInput;
+                PRINT_CHAR(characterInput);
+                index++;
+                break;
+        }
+    }
+}
+
+/*-- Hard Drive --------------------------------*/
+void readSector(char *buffer, int sector) {
+    /* As per assignment:
+        - use 0 for the track,
+        - 0 for the head,
+        - and sector+1 for the relative sector number.
+        - for the hard disk, use 0x80
+    */
+    int ax = PACK_BYTES(HD_MODE_READ, 1);
+    int bx = buffer;
+    int cx = PACK_BYTES(0, sector+1);
+    int dx = PACK_BYTES(0, HD_DEVICE_NUMBER);
+    interrupt(INTERRUPT_BIOS_SECTOR_ACCESS, ax, bx, cx, dx);
+}
+void writeSector(char *buffer, int sector) {
+    /* As per assignment:
+        - use 0 for the track,
+        - 0 for the head,
+        - and sector+1 for the relative sector number.
+        - for the hard disk, use 0x80
+    */
+    int ax = PACK_BYTES(HD_MODE_WRITE, 1);
+    int bx = buffer;
+    int cx = PACK_BYTES(0, sector+1);
+    int dx = PACK_BYTES(0, HD_DEVICE_NUMBER);
+    interrupt(INTERRUPT_BIOS_SECTOR_ACCESS, ax, bx, cx, dx);
+}
+
+/*-- File System -------------------------------*/
+int fileSystemNameCompare(char *fileNameA, char *fileNameB) {
+    /* Handles max-length / null termination differently than stringCompare. */
+    char letterA;
+    char letterB;
+    int index;
+    for(index = 0; index < FILE_SYSTEM_FILE_NAME_SIZE; index++) {
+        letterA = fileNameA[index];
+        letterB = fileNameB[index];
+        /* Return false if strings don't match at any point. */
+        if(letterA != letterB) {
+            return 0;
+        }
+        /* Return false if both strings contain null character at index 0. */
+        if(ASCII_END_OF_STRING == letterA && ASCII_END_OF_STRING == letterB) {
+            if(0 == index) { return 0;}
+        /* Return true if both strings terminate early. */
+            return 1;
+        }
+    }
+    return 1;
+}
+void readFile(char *fileName, char *fileBuffer, int *sectorsRead) {
+    char fileSystemDirectory[HD_SECTOR_SIZE];
+    char *directoryEntry = 0;
+    int index = 0;
+    if(0 != sectorsRead) {
+        *sectorsRead = 0;
+    }
+    /* 1. Load the directory sector into a 512 byte character array using readSector */
+    readSector(&fileSystemDirectory, FILE_SYSTEM_SECTOR_DIRECTORY);
+    /* 2. Go through the directory trying to match the file name. */
+    for(index = 0; index < FILE_SYSTEM_DIRECTORY_MAX_ENTRIES; index++) {
+        directoryEntry = fileSystemDirectory + index*FILE_SYSTEM_DIRECTORY_ENTRY_SIZE;
+        if(!fileSystemNameCompare(fileName, directoryEntry)) {
+            directoryEntry = 0;
+            continue;
+        }
+        break;
+    }
+    /* 2+. If you do not find it, set the number of sectors read to 0 and return. */
+    if(0 == directoryEntry) {
+        return;
+    }
+    /* 3. Using the sector numbers in the directory, load the file, sector by sector, into the buffer array.
+        You should add 512 to the buffer address every time you call readSector.
+        Make sure to increment the number of sectors read as you go.
+    */
+    for(index = FILE_SYSTEM_FILE_NAME_SIZE; index < FILE_SYSTEM_DIRECTORY_ENTRY_SIZE; index++) {
+        if(0 == directoryEntry[index]) {
+            break;
+        }
+        readSector(fileBuffer+HD_SECTOR_SIZE*(index-FILE_SYSTEM_FILE_NAME_SIZE), directoryEntry[index]);
+        if(0 != sectorsRead) {
+            *sectorsRead = *sectorsRead+1;
+        }
+    }
+}
+void deleteFile(char *fileName) {
+    char fileSystemDirectory[HD_SECTOR_SIZE];
+    char fileSystemMap[HD_SECTOR_SIZE];
+    char *directoryEntry = 0;
+    int index = 0;
+    /* 1. Load the Directory and Map to 512 byte character arrays dir and map */
+    readSector(&fileSystemDirectory, FILE_SYSTEM_SECTOR_DIRECTORY);
+    readSector(&fileSystemMap, FILE_SYSTEM_SECTOR_MAP);
+    /* 2. Search through the directory and try to find the file name. */
+    for(index = 0; index < FILE_SYSTEM_DIRECTORY_MAX_ENTRIES; index++) {
+        directoryEntry = fileSystemDirectory + index*FILE_SYSTEM_DIRECTORY_ENTRY_SIZE;
+        if(!fileSystemNameCompare(fileName, directoryEntry)) {
+            directoryEntry = 0;
+            continue;
+        }
+        break;
+    }
+    if(0 == directoryEntry) {
+        return;
+    }
+    /* 3. Set the first byte of the file name to '\0'. */
+    directoryEntry[0] = 0;
+    /* 4. Step through the sectors numbers listed as belonging to the file. For each sector, set the corresponding Map byte to 0. For example, if sector 7 belongs to the file, set map[7] to 0 */
+    for(index = FILE_SYSTEM_FILE_NAME_SIZE; index < FILE_SYSTEM_DIRECTORY_ENTRY_SIZE; index++) {
+        if(0 == directoryEntry[index]) {
+            break;
+        }
+        fileSystemMap[directoryEntry[index]] = 0;
+    }
+    /* 5. Write the character arrays holding the Directory and Map back to their appropriate sectors. */
+    writeSector(&fileSystemDirectory, FILE_SYSTEM_SECTOR_DIRECTORY);
+    writeSector(&fileSystemMap, FILE_SYSTEM_SECTOR_MAP);
+}
+void writeFile(char *buffer, char *fileName, int numberOfSectors) {
+    /* Note that checking for duplicate filenames wasn't part of the specification. */
+    char fileSystemDirectory[HD_SECTOR_SIZE];
+    char fileSystemMap[HD_SECTOR_SIZE];
+    char *directoryEntry;
+    int index;
+    int sectorsFound;
+    int nullFound;
+    int fileSectors[FILE_SYSTEM_FILE_SECTORS_MAX];
+    /* 1. Load the Directory and Map to 512 byte character arrays dir and map */
+    readSector(&fileSystemDirectory, FILE_SYSTEM_SECTOR_DIRECTORY);
+    readSector(&fileSystemMap, FILE_SYSTEM_SECTOR_MAP);
+    /* Find free directory index */
+    for(index = 0; index < FILE_SYSTEM_DIRECTORY_MAX_ENTRIES; index++) {
+        directoryEntry = fileSystemDirectory + index*FILE_SYSTEM_DIRECTORY_ENTRY_SIZE;
+        if(0 == directoryEntry[0]) {break;}
+        if(FILE_SYSTEM_DIRECTORY_MAX_ENTRIES-1 == index) { return;} /* Directory Full. */
+    }
+    /* Ensure enough sectors are free */
+    sectorsFound = 0;
+    for(index = FILE_SYSTEM_MAP_INDEX_START; index < FILE_SYSTEM_SECTORS_MAX; index++) {
+        if(0 != fileSystemMap[index]) { continue;}
+        fileSectors[sectorsFound] = index;
+        sectorsFound++;
+        if(sectorsFound >= numberOfSectors) { break;}
+    }
+    if(sectorsFound < numberOfSectors) { return;}
+    /* Write Directory Entry */
+    nullFound = 0;
+    for(index = 0; index < FILE_SYSTEM_DIRECTORY_ENTRY_SIZE; index++) {
+        /* Write Name*/
+        if(index < FILE_SYSTEM_FILE_NAME_SIZE) {
+            if(nullFound) {
+                directoryEntry[index] = 0;
+                continue;
+            }
+            directoryEntry[index] = fileName[index];
+            if(0 == fileName[index]) {
+                nullFound = 1;
+            }
+        }
+        /* Write Sector Indices */
+        else if(index < FILE_SYSTEM_FILE_NAME_SIZE+numberOfSectors) {
+            directoryEntry[index] = fileSectors[index-FILE_SYSTEM_FILE_NAME_SIZE];
+        }
+        /* Zero out remaining sector indices */
+        else {
+            directoryEntry[index] = 0;
+        }
+    }
+    /* Write Map Indices */
+    for(index = 0; index < numberOfSectors; index++) {
+        fileSystemMap[fileSectors[index]] = 0xFF;
+    }
+    /* Write file contents to sectors */
+    for(index = 0; index < numberOfSectors; index++) {
+        writeSector(buffer+(HD_SECTOR_SIZE*index), fileSectors[index]);
+    }
+    /* Update Directory and Map */
+    writeSector(&fileSystemMap, FILE_SYSTEM_SECTOR_MAP);
+    writeSector(&fileSystemDirectory, FILE_SYSTEM_SECTOR_DIRECTORY);
+    return;
+}
+
+/*-- Program Execution -------------------------*/
+void executeProgram(char *name) {
+    char program[FILE_SYSTEM_FILE_SIZE_MAX];
+    int sectorsRead;
+    int index;
+    readFile(name, &program, &sectorsRead);
+    if(0 == sectorsRead) { return;}
+    for(index = 0; index < sectorsRead*HD_SECTOR_SIZE; index++) {
+        putInMemory(SEGMENT_PROGRAM_DESTINATION, index, program[index]);
+    }
+    launchProgram(SEGMENT_PROGRAM_DESTINATION);
+    /* Program will never return from above line. */
+}
+void terminate() {
+    /* Not sure how to not hard code these values in the function itself. */
+    char shellname[FILE_SYSTEM_FILE_NAME_SIZE];
+    shellname[0] = 's';
+    shellname[1] = 'h';
+    shellname[2] = 'e';
+    shellname[3] = 'l';
+    shellname[4] = 'l';
+    shellname[5] = ASCII_END_OF_STRING;
+    executeProgram(shellname);
+}
+
+/*-- Interrupts --------------------------------*/
+void handleInterrupt21(int ax, int bx, int cx, int dx) {
+    switch(ax) {
+        case SYSCALL_STRING_PRINT:
+            printString((char *)bx);
+            break;
+        case SYSCALL_STRING_READ:
+            readString((char *)bx);
+            break;
+        case SYSCALL_SECTOR_READ:
+            readSector((char *)bx, cx);
+            break;
+        case SYSCALL_SECTOR_WRITE:
+            writeSector((char *)bx, cx);
+            break;
+        case SYSCALL_FILE_READ:
+            readFile((char *)bx, (char *)cx, (int *)dx);
+            break;
+        case SYSCALL_FILE_DELETE:
+            deleteFile((char *)bx);
+            break;
+        case SYSCALL_FILE_WRITE:
+            writeFile((char *)bx, (char *)cx, dx);
+            break;
+        case SYSCALL_EXECUTE:
+            executeProgram((char *)bx);
+            break;
+        case SYSCALL_TERMINATE:
+            terminate();
+            break;
+        default:
+            /* Print an error message */
+            PRINT_CHAR(ASCII_ENTER);
+            PRINT_CHAR(ASCII_LINE_FEED);
+            printString(MESSAGE_ERROR);
+            break;
+    }
+}

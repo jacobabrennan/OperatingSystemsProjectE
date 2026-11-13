@@ -1,0 +1,20 @@
+Attribution: Jacob A Brennan
+
+I completed all steps, 1 through 6, of the program. To verify:
+
+Build:
+You can build either by running the bash script `compileOS.sh` or via make.
+Load and boot the resultant file `diskc.img` in the emulator as usual.
+
+Verify:
+Once the emulated machine boots you should see the shell prompt "AHOY>"
+Enter the provided commands to test the following functionality:
+    copy messag newf1
+    del messag
+    type newf1 : confirm that this prints the original "messag" message.
+    dir : confirm that "newf1" is present and "messag" is absent.
+    create text : enter more than 512 chars, in lines less than 78 chars.
+    type text : confirm that all entered text is displayed.
+
+These commands, in this sequence, should be enough to demonstrate the
+functionality specified in project D.

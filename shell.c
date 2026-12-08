@@ -20,6 +20,7 @@
 #define SHELL_COMMAND_DEL "del"
 #define SHELL_COMMAND_COPY "copy"
 #define SHELL_COMMAND_CREATE "create"
+#define SHELL_COMMAND_KILL "kill"
 #define SHELL_PROMPT "AHOY>"
 /* Errors */
 #define ERROR_MESSAGE_COMMAND_NOT_FOUND "Error. Unrecognized command: "
@@ -36,6 +37,7 @@ void commandDir(char *);
 void commandDel(char *);
 void commandCopy(char *);
 void commandCreate(char *);
+void commandKill(char *);
 
 /*-- -------------------------------------------*/
 int main(void) {
@@ -47,6 +49,7 @@ int main(void) {
         As security and robustness are not the focus of this project, I will not
         be addressing these edge cases.
     */
+    enableInterrupts();
     while(1) {
         for(index=0; index < TERMINAL_LINE_LENGTH; index++) {
             commandBuffer[index] = 0;
@@ -76,6 +79,8 @@ int main(void) {
             commandCopy(commandBuffer+index);
         } else if(stringCompare(SHELL_COMMAND_CREATE, commandParam1)) {
             commandCreate(commandBuffer+index);
+        } else if(stringCompare(SHELL_COMMAND_KILL, commandParam1)) {
+            commandKill(commandBuffer+index);
         } else {
             syscall(SYSCALL_STRING_PRINT, ERROR_MESSAGE_COMMAND_NOT_FOUND, 0, 0);
             syscall(SYSCALL_STRING_PRINT, commandParam1, 0, 0);
@@ -130,10 +135,6 @@ void commandExec(char *params) {
         return;
     }
     syscall(SYSCALL_EXECUTE, params, 0, 0);
-    /* If the program executes, the rest of the function will not be run. */
-    syscall(SYSCALL_STRING_PRINT, ERROR_MESSAGE_FILE_NOT_FOUND, 0, 0);
-    syscall(SYSCALL_STRING_PRINT, params, 0, 0);
-    syscall(SYSCALL_STRING_PRINT, "\r\n", 0, 0);
 }
 void commandDir(char *params) {
     char fileSystemDirectory[HD_SECTOR_SIZE];
@@ -239,4 +240,10 @@ void commandCreate(char *params) {
         sectors++; /* Round up */
     }
     syscall(SYSCALL_FILE_WRITE, fileData, params, sectors);
+}
+void commandKill(char *params) {
+    int processIndex;
+    processIndex = params[0] - '0';
+    if(processIndex < 0) { return;}
+    syscall(SYSCALL_PROCESS_KILL, processIndex);
 }

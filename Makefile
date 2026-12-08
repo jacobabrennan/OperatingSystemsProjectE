@@ -16,8 +16,10 @@ compile:
 	as86 -o userlib.o userlib.asm
 	bcc -ansi -c -o tstpr1.o tstpr1.c && ld86 -d -o tstpr1 tstpr1.o userlib.o
 	bcc -ansi -c -o tstpr2.o tstpr2.c && ld86 -d -o tstpr2 tstpr2.o userlib.o
+	bcc -ansi -c -o number.o number.c && ld86 -d -o number number.o userlib.o
 	./loadFile tstpr1
 	./loadFile tstpr2
+	./loadFile number
 	# Compile and Load Shell
 	bcc -ansi -c -o shell_c.o shell.c && ld86 -s -o shell -d shell_c.o userlib.o
 	./loadFile shell

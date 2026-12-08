@@ -26,7 +26,7 @@
 #define INTERRUPT_BIOS_PRINT_CHARACTER 0xE
 #define INTERRUPT_SYSCALL 0x21
 /* OS Misc. Magic Numbers and strings */
-#define SEGMENT_PROGRAM_DESTINATION 0x2000
+#define PROCESS_TABLE_CAPACITY 8
 #define PROGRAM_NAME_SHELL "shell"
 
 /* "Inline Functions" */
@@ -35,6 +35,8 @@
 
 /*-- Forward Declarations ----------------------*/
 /* int interrupt (int number, int AX, int BX, int CX, int DX); */
+/* Process Table */
+void processTableInitialize();
 /* Strings */
 void printString(char *);
 void readString(char *);
@@ -54,9 +56,33 @@ void handleInterrupt21(int, int, int, int);
 
 /*-- Program Entry Point -----------------------*/
 int main(void) {
+    processTableInitialize();
 	makeInterrupt21();
     interrupt(INTERRUPT_SYSCALL, SYSCALL_EXECUTE, PROGRAM_NAME_SHELL, 0, 0);
+    makeTimerInterrupt();
+    while(1);
     return 0;
+}
+
+/*-- Process Table -----------------------------*/
+int processActive[PROCESS_TABLE_CAPACITY];
+int processStackPointer[PROCESS_TABLE_CAPACITY];
+int currentProcess;
+void processTableInitialize() {
+    char index;
+    currentProcess = -1;
+    for(index = 0; index < PROCESS_TABLE_CAPACITY; index++) {
+        processActive[index] = 0;
+        processStackPointer[index] = 0xff00;
+    }
+}
+void killProcess(int processIndex) {
+    int dataseg;
+    if(processIndex < 0) { return;}
+    if(processIndex >= PROCESS_TABLE_CAPACITY) { return;}
+    dataseg = setKernelDataSegment();
+    processActive[processIndex] = 0;
+    restoreDataSegment(dataseg);
 }
 
 /*-- Strings -----------------------------------*/
@@ -300,27 +326,43 @@ void writeFile(char *buffer, char *fileName, int numberOfSectors) {
 
 /*-- Program Execution -------------------------*/
 void executeProgram(char *name) {
+    int dataseg;
     char program[FILE_SYSTEM_FILE_SIZE_MAX];
     int sectorsRead;
     int index;
+    int processIndex;
+    int segmentDestination;
+    // 1. read the file into the buffer
     readFile(name, &program, &sectorsRead);
     if(0 == sectorsRead) { return;}
-    for(index = 0; index < sectorsRead*HD_SECTOR_SIZE; index++) {
-        putInMemory(SEGMENT_PROGRAM_DESTINATION, index, program[index]);
+    // 2. step through the processActive array looking for a free entry (0).
+    processIndex = -1;
+    dataseg = setKernelDataSegment();
+    for(index = 0; index < PROCESS_TABLE_CAPACITY; index++) {
+        if(processActive[index]) { continue;}
+        processIndex = index;
+        break;
     }
-    launchProgram(SEGMENT_PROGRAM_DESTINATION);
-    /* Program will never return from above line. */
+    restoreDataSegment(dataseg);
+    if(-1 == processIndex) { return;}
+    // 3. determine the segment: take the entry number, add 2, and multiply by 0x1000.
+    segmentDestination = (processIndex+2)*0x1000;
+    // 4. copy the buffer into the segment with putInMemory
+    for(index = 0; index < sectorsRead*HD_SECTOR_SIZE; index++) {
+        putInMemory(segmentDestination, index, program[index]);
+    }
+    // 5. call initializeProgram
+    initializeProgram(segmentDestination);
+    // 6. set the processActive for that entry to 1.  also set the entry's processStackPointer to 0xff00.
+    dataseg = setKernelDataSegment();
+    processActive[processIndex] = 1;
+    processStackPointer[processIndex] = 0xff00;
+    restoreDataSegment(dataseg);
 }
 void terminate() {
-    /* Not sure how to not hard code these values in the function itself. */
-    char shellname[FILE_SYSTEM_FILE_NAME_SIZE];
-    shellname[0] = 's';
-    shellname[1] = 'h';
-    shellname[2] = 'e';
-    shellname[3] = 'l';
-    shellname[4] = 'l';
-    shellname[5] = ASCII_END_OF_STRING;
-    executeProgram(shellname);
+    setKernelDataSegment();
+    processActive[currentProcess] = 0;
+    while(1);
 }
 
 /*-- Interrupts --------------------------------*/
@@ -353,6 +395,9 @@ void handleInterrupt21(int ax, int bx, int cx, int dx) {
         case SYSCALL_TERMINATE:
             terminate();
             break;
+        case SYSCALL_PROCESS_KILL:
+            killProcess(bx);
+            break;
         default:
             /* Print an error message */
             PRINT_CHAR(ASCII_ENTER);
@@ -360,4 +405,31 @@ void handleInterrupt21(int ax, int bx, int cx, int dx) {
             printString(MESSAGE_ERROR);
             break;
     }
+}
+void handleTimerInterrupt(int segment, int sp) {
+    int dataseg;
+    // 1.  call dataseg=setKernelDataSegment so you can access the process table
+    dataseg=setKernelDataSegment();
+    // 2.  save the stack pointer (sp parameter) into the processStackPointer entry as indexed by the currentProcess.  Only do this, however, if the currentProcess is not -1.
+    if(-1 != currentProcess) {
+        processStackPointer[currentProcess] = sp;
+    }
+    // 3.  Find an active process to run.
+    //  Add one to the currentProcess, looping back to 0 if the currentProcess reaches 8.
+    //  Then check if the processActive entry for currentProcess is 1.
+    //  Repeat this and break when you reach an active process.
+    while(1) { // Is this loop guaranteed to end?
+        currentProcess++;
+        if(currentProcess >= PROCESS_TABLE_CAPACITY) {
+            currentProcess = 0;
+        }
+        if(1 != processActive[currentProcess]) { continue;}
+        break;
+    }
+    // 4.  set the segment to (currentProcess+2)*0x1000 and sp to processStackPointer[currentProcess]
+    segment = (currentProcess+2)*0x1000;
+    sp = processStackPointer[currentProcess];
+    // 5.  call restoreDataSegment(dataseg) and finally returnFromTimer.
+    restoreDataSegment(dataseg);
+    returnFromTimer(segment, sp);
 }

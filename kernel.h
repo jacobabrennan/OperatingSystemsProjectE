@@ -23,6 +23,7 @@
 #define SYSCALL_SECTOR_WRITE 6
 #define SYSCALL_FILE_DELETE 7
 #define SYSCALL_FILE_WRITE 8
+#define SYSCALL_PROCESS_KILL 9
 /* Hard Drive magic numbers */
 #define HD_SECTOR_SIZE 512
 /* File System */

@@ -16,6 +16,7 @@
 /* Shell commands (and misc) */
 #define SHELL_COMMAND_TYPE "type"
 #define SHELL_COMMAND_EXEC "exec"
+#define SHELL_COMMAND_WAIT "wait"
 #define SHELL_COMMAND_DIR "dir"
 #define SHELL_COMMAND_DEL "del"
 #define SHELL_COMMAND_COPY "copy"
@@ -33,6 +34,7 @@
 int stringCompare(char *, char *);
 void commandType(char *);
 void commandExec(char *);
+void commandWait(char *);
 void commandDir(char *);
 void commandDel(char *);
 void commandCopy(char *);
@@ -71,6 +73,8 @@ int main(void) {
             commandType(commandBuffer+index);
         } else if(stringCompare(SHELL_COMMAND_EXEC, commandParam1)) {
             commandExec(commandBuffer+index);
+        } else if(stringCompare(SHELL_COMMAND_WAIT, commandParam1)) {
+            commandWait(commandBuffer+index);
         } else if(stringCompare(SHELL_COMMAND_DIR, commandParam1)) {
             commandDir(commandBuffer+index);
         } else if(stringCompare(SHELL_COMMAND_DEL, commandParam1)) {
@@ -127,6 +131,17 @@ void commandType(char *params) {
     }
     syscall(SYSCALL_STRING_PRINT, fileData, 0, 0);
     syscall(SYSCALL_STRING_PRINT, "\r\n", 0, 0);
+}
+void commandWait(char *params) {
+    int processIdChild;
+    if(ASCII_END_OF_STRING == params[0]) {
+        syscall(SYSCALL_STRING_PRINT, ERROR_MESSAGE_FILE_NAME_MISSING, 0, 0);
+        syscall(SYSCALL_STRING_PRINT, "\r\n", 0, 0);
+        return;
+    }
+    syscall(SYSCALL_EXECUTE, params, &processIdChild, 0);
+    if(PROCCES_ID_FAILURE == processIdChild) { return;}
+    syscall(SYSCALL_PROCESS_WAIT, processIdChild);
 }
 void commandExec(char *params) {
     if(ASCII_END_OF_STRING == params[0]) {

@@ -27,6 +27,9 @@
 #define INTERRUPT_SYSCALL 0x21
 /* OS Misc. Magic Numbers and strings */
 #define PROCESS_TABLE_CAPACITY 8
+#define PROCESS_STATUS_KILLED 0
+#define PROCESS_STATUS_ACTIVE 1
+#define PROCESS_STATUS_WAITING 2
 #define PROGRAM_NAME_SHELL "shell"
 
 /* "Inline Functions" */
@@ -49,7 +52,7 @@ void readFile(char *, char *, int *);
 void deleteFile(char *);
 void writeFile(char *, char *, int);
 /* Program Execution */
-void executeProgram(char *);
+int executeProgram(char *);
 void terminate();
 /* Interrupts */
 void handleInterrupt21(int, int, int, int);
@@ -67,13 +70,29 @@ int main(void) {
 /*-- Process Table -----------------------------*/
 int processActive[PROCESS_TABLE_CAPACITY];
 int processStackPointer[PROCESS_TABLE_CAPACITY];
+int processWaitingOn[PROCESS_TABLE_CAPACITY];
 int currentProcess;
 void processTableInitialize() {
     char index;
     currentProcess = -1;
     for(index = 0; index < PROCESS_TABLE_CAPACITY; index++) {
-        processActive[index] = 0;
+        processActive[index] = PROCESS_STATUS_KILLED;
         processStackPointer[index] = 0xff00;
+    }
+}
+void processWait(int processIndexChild) {
+    int dataseg;
+    dataseg = setKernelDataSegment();
+    processActive[currentProcess] = PROCESS_STATUS_WAITING;
+    processWaitingOn[currentProcess] = processIndexChild;
+    restoreDataSegment(dataseg);
+}
+void processUnwait(int processIndexChild) {
+    char index;
+    for(index = 0; index < PROCESS_TABLE_CAPACITY; index++) {
+        if(processWaitingOn[index] != processIndexChild) { continue;}
+        // processWaitingOn[index] = whatever; // not actuallyl necessary
+        processActive[index] = PROCESS_STATUS_ACTIVE;
     }
 }
 void killProcess(int processIndex) {
@@ -81,7 +100,8 @@ void killProcess(int processIndex) {
     if(processIndex < 0) { return;}
     if(processIndex >= PROCESS_TABLE_CAPACITY) { return;}
     dataseg = setKernelDataSegment();
-    processActive[processIndex] = 0;
+    processActive[processIndex] = PROCESS_STATUS_KILLED;
+    processUnwait(processIndex);
     restoreDataSegment(dataseg);
 }
 
@@ -325,7 +345,7 @@ void writeFile(char *buffer, char *fileName, int numberOfSectors) {
 }
 
 /*-- Program Execution -------------------------*/
-void executeProgram(char *name) {
+int executeProgram(char *name) {
     int dataseg;
     char program[FILE_SYSTEM_FILE_SIZE_MAX];
     int sectorsRead;
@@ -334,17 +354,17 @@ void executeProgram(char *name) {
     int segmentDestination;
     // 1. read the file into the buffer
     readFile(name, &program, &sectorsRead);
-    if(0 == sectorsRead) { return;}
+    if(0 == sectorsRead) { return PROCCES_ID_FAILURE;}
     // 2. step through the processActive array looking for a free entry (0).
-    processIndex = -1;
+    processIndex = PROCCES_ID_FAILURE;
     dataseg = setKernelDataSegment();
     for(index = 0; index < PROCESS_TABLE_CAPACITY; index++) {
-        if(processActive[index]) { continue;}
+        if(PROCESS_STATUS_KILLED != processActive[index]) { continue;}
         processIndex = index;
         break;
     }
     restoreDataSegment(dataseg);
-    if(-1 == processIndex) { return;}
+    if(PROCCES_ID_FAILURE == processIndex) { return PROCCES_ID_FAILURE;}
     // 3. determine the segment: take the entry number, add 2, and multiply by 0x1000.
     segmentDestination = (processIndex+2)*0x1000;
     // 4. copy the buffer into the segment with putInMemory
@@ -355,13 +375,15 @@ void executeProgram(char *name) {
     initializeProgram(segmentDestination);
     // 6. set the processActive for that entry to 1.  also set the entry's processStackPointer to 0xff00.
     dataseg = setKernelDataSegment();
-    processActive[processIndex] = 1;
+    processActive[processIndex] = PROCESS_STATUS_ACTIVE;
     processStackPointer[processIndex] = 0xff00;
     restoreDataSegment(dataseg);
+    return processIndex;
 }
 void terminate() {
     setKernelDataSegment();
-    processActive[currentProcess] = 0;
+    processActive[currentProcess] = PROCESS_STATUS_KILLED;
+    processUnwait(currentProcess);
     while(1);
 }
 
@@ -390,13 +412,20 @@ void handleInterrupt21(int ax, int bx, int cx, int dx) {
             writeFile((char *)bx, (char *)cx, dx);
             break;
         case SYSCALL_EXECUTE:
-            executeProgram((char *)bx);
+            if(0 == cx) {
+                executeProgram((char *)bx);
+            } else {
+                *((int *)cx) = executeProgram((char *)bx);
+            }
             break;
         case SYSCALL_TERMINATE:
             terminate();
             break;
         case SYSCALL_PROCESS_KILL:
             killProcess(bx);
+            break;
+        case SYSCALL_PROCESS_WAIT:
+            processWait(bx);
             break;
         default:
             /* Print an error message */
@@ -423,7 +452,7 @@ void handleTimerInterrupt(int segment, int sp) {
         if(currentProcess >= PROCESS_TABLE_CAPACITY) {
             currentProcess = 0;
         }
-        if(1 != processActive[currentProcess]) { continue;}
+        if(PROCESS_STATUS_ACTIVE != processActive[currentProcess]) { continue;}
         break;
     }
     // 4.  set the segment to (currentProcess+2)*0x1000 and sp to processStackPointer[currentProcess]

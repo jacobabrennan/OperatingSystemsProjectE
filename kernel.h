@@ -24,6 +24,8 @@
 #define SYSCALL_FILE_DELETE 7
 #define SYSCALL_FILE_WRITE 8
 #define SYSCALL_PROCESS_KILL 9
+#define SYSCALL_PROCESS_WAIT 10
+#define PROCCES_ID_FAILURE -1
 /* Hard Drive magic numbers */
 #define HD_SECTOR_SIZE 512
 /* File System */
